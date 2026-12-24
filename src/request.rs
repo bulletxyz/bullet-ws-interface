@@ -1,18 +1,21 @@
 use std::fmt;
 
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Request ID for matching responses to requests (Binance uses integers)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Request ID for matching responses to requests (Binance uses integers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(transparent)]
 pub struct RequestId(u64);
 
 impl RequestId {
-    pub fn new(id: u64) -> Self {
+    pub const fn new(id: u64) -> Self {
         Self(id)
     }
 
-    pub fn as_u64(&self) -> u64 {
+    pub const fn as_u64(&self) -> u64 {
         self.0
     }
 }
@@ -29,6 +32,12 @@ impl From<u64> for RequestId {
     }
 }
 
+impl From<RequestId> for u64 {
+    fn from(id: RequestId) -> Self {
+        id.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,7 +49,7 @@ mod tests {
 
         let id = RequestId(456);
         assert_eq!(serde_json::to_string(&id).unwrap(), "456");
-
+        assert_eq!(u64::from(id), 456);
         assert_eq!(RequestId(42).to_string(), "42");
     }
 }

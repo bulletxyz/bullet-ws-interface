@@ -1,14 +1,14 @@
-//! Server response types for the order RPC ack — the result of submitting a
-//! signed order transaction over the rollup WebSocket (the `SUBMIT` method, or
-//! the deprecated per-action `order.*` methods).
+//! Server response types for order-submission RPC acks (`SUBMIT` and legacy `ORDER.*`).
 
+#[cfg(feature = "schemars")]
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::RequestId;
 
 /// Transaction status returned by the sequencer in an order RPC ack.
-/// See <https://tradingapi.bullet.xyz/docs/ws/index.html#request-response>.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum TxStatus {
     /// Executed by the sequencer — `order_ids` is populated.
@@ -27,35 +27,35 @@ pub enum TxStatus {
 }
 
 impl TxStatus {
-    /// Returns `true` for statuses that mean the order is (or will be) live on
-    /// the book. `Dropped` and `Unknown` are non-success — the caller should
-    /// treat the operation as failed and reconcile.
     #[must_use]
     pub fn is_success(self) -> bool {
-        matches!(self, Self::Processed | Self::Published | Self::Submitted | Self::Finalized)
+        matches!(
+            self,
+            Self::Processed | Self::Published | Self::Submitted | Self::Finalized
+        )
     }
 }
 
 /// Inner `results` payload for a successful order RPC ack.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct OrderResultPayload {
-    /// Transaction hash.
     pub tx_id: String,
-    /// Sequencer status — see [`TxStatus`].
     pub status: TxStatus,
-    /// Order IDs affected by this transaction. Populated when status is
-    /// `processed`; may be empty otherwise.
     #[serde(default)]
     pub order_ids: Vec<u64>,
-    /// Client order IDs corresponding to `order_ids`, in matching positions.
     #[serde(default)]
     pub client_order_ids: Vec<u64>,
 }
 
-/// Result message for an order-submission RPC (`SUBMIT`, or the deprecated
-/// `order.*` methods). Correlate to the originating request via [`id`].
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// Result message for an order-submission RPC (`SUBMIT`, or legacy `ORDER.*` methods).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 pub struct OrderResultMessage {
+    /// Decoded transaction action (e.g. `"User/PlaceOrders"`) or legacy order method.
+    #[serde(rename = "e", default, skip_serializing_if = "String::is_empty")]
+    pub event_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<RequestId>,
     /// Event time (µs).
     #[serde(rename = "E")]
@@ -70,6 +70,7 @@ mod tests {
     #[test]
     fn round_trip_full_payload() {
         let json = r#"{
+            "e": "User/PlaceOrders",
             "id": 42,
             "E": 1706745600000000,
             "results": {
@@ -80,6 +81,7 @@ mod tests {
             }
         }"#;
         let msg: OrderResultMessage = serde_json::from_str(json).unwrap();
+        assert_eq!(msg.event_type, "User/PlaceOrders");
         assert_eq!(msg.id, Some(RequestId::from(42u64)));
         assert_eq!(msg.event_time, 1_706_745_600_000_000);
         assert_eq!(msg.results.tx_id, "0xabc123");
@@ -89,25 +91,19 @@ mod tests {
     }
 
     #[test]
-    fn id_absent_defaults_to_none() {
-        // Server may omit `id` for unsolicited pushes.
+    fn id_and_event_type_absent_default() {
         let json = r#"{"E":1706745600000000,"results":{"tx_id":"0x1","status":"submitted"}}"#;
         let msg: OrderResultMessage = serde_json::from_str(json).unwrap();
         assert_eq!(msg.id, None);
-    }
-
-    #[test]
-    fn optional_vec_fields_absent() {
-        // cancelAll acks commonly omit client_order_ids.
-        let json = r#"{"id":1,"E":1706745600000000,"results":{"tx_id":"0x2","status":"processed","order_ids":[5]}}"#;
-        let msg: OrderResultMessage = serde_json::from_str(json).unwrap();
+        assert!(msg.event_type.is_empty());
         assert!(msg.results.client_order_ids.is_empty());
+        let encoded = serde_json::to_value(&msg).unwrap();
+        assert!(encoded.get("e").is_none());
+        assert!(encoded.get("id").is_none());
     }
 
     #[test]
     fn unknown_status_is_catch_all() {
-        // Any unrecognized status string should deserialize to Unknown rather
-        // than failing — forward-compat for new sequencer statuses.
         let json = r#"{"id":1,"E":0,"results":{"tx_id":"0x1","status":"pending"}}"#;
         let msg: OrderResultMessage = serde_json::from_str(json).unwrap();
         assert_eq!(msg.results.status, TxStatus::Unknown);

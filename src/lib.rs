@@ -8,9 +8,12 @@ mod error;
 mod request;
 mod response;
 mod server;
+mod topics;
 
 pub use client::*;
 pub use error::*;
 pub use request::*;
 pub use response::*;
+pub use rust_decimal::Decimal;
 pub use server::*;
+pub use topics::*;

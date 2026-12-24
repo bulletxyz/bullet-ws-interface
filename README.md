@@ -1,17 +1,9 @@
 # bullet-ws-interface
 
-[![Crates.io](https://img.shields.io/crates/v/bullet-ws-interface.svg)](https://crates.io/crates/bullet-ws-interface)
-[![Documentation](https://docs.rs/bullet-ws-interface/badge.svg)](https://docs.rs/bullet-ws-interface)
-[![License: MIT](https://img.shields.io/crates/l/bullet-ws-interface.svg)](LICENSE)
+Shared WebSocket wire types for the Bullet Trading API.
 
-WebSocket message types for the Bullet trading API. Defines the request/response and event payload schemas exchanged over the public WebSocket endpoints.
+Includes client request frames (`ClientMessage`, `Topic`), server message envelopes
+(`ServerMessage`, `TaggedMessage`, `OrderResultMessage`), error types (`ErrorCode`, `WSError`),
+and typed `Decimal` market-data and order-update payloads.
 
-## Install
-
-```sh
-cargo add bullet-ws-interface
-```
-
-## License
-
-MIT
+Enable the optional `schemars` feature for JSON Schema generation.

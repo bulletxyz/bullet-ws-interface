@@ -1,41 +1,116 @@
-name: Release-plz
+name: Publish snapshot
 
+# Keep this path stable: crates.io trusted publishing is bound to it.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      kind:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+
+concurrency:
+  group: publish-ws-interface
+  cancel-in-progress: false
 
 permissions:
-  pull-requests: write
   contents: write
-  id-token: write # required for crates.io OIDC trusted publishing
+  id-token: write
 
 jobs:
-  release-plz:
+  publish:
     runs-on: ubuntu-latest
-    concurrency:
-      group: release-plz-${{ github.ref }}
-      cancel-in-progress: false
     steps:
-      - name: Generate App token
+      - name: Generate release App token
         id: app-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
 
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - name: Checkout exact snapshot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.commit || github.sha }}
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Validate trusted direct snapshot
+        id: snapshot
+        env:
+          INPUT_COMMIT: ${{ inputs.commit || github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          python3 .github/scripts/publish_snapshot.py validate-trigger \
+            --kind ws-interface \
+            --event "$GITHUB_EVENT_PATH" \
+            --sha "$INPUT_COMMIT" \
+            --actor "$GITHUB_ACTOR" \
+            --ref "$GITHUB_REF" \
+            --repository "$GITHUB_REPOSITORY" \
+            --version-input "$INPUT_VERSION" \
+            --output "$GITHUB_OUTPUT"
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1
+
+      - name: Test exact crate
+        env:
+          VERSION: ${{ steps.snapshot.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          test "$(git status --porcelain --untracked-files=all)" = "?? Cargo.lock"
+          test "$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "bullet-ws-interface") | .version')" = "$VERSION"
+          cargo test --locked --all-features
+          cargo publish --locked --allow-dirty --dry-run
+
+      - name: Check existing crate
+        id: crate
+        run: |
+          python3 .github/scripts/publish_snapshot.py crate-status \
+            --crate bullet-ws-interface \
+            --version "${{ steps.snapshot.outputs.version }}" \
+            --commit "${{ steps.snapshot.outputs.commit }}" \
+            --output "$GITHUB_OUTPUT"
 
       - name: Authenticate with crates.io
+        if: steps.crate.outputs.exists != 'true'
         id: cargo-auth
-        uses: rust-lang/crates-io-auth-action@bbd81622f20ce9e2dd9622e3218b975523e45bbe # v1.0.4
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - uses: release-plz/action@064f4d1e36c843611ddf013be726beaa4ad804db # v0.5.129
+      - name: Publish exact crate
+        if: steps.crate.outputs.exists != 'true'
         env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           CARGO_REGISTRY_TOKEN: ${{ steps.cargo-auth.outputs.token }}
+        run: cargo publish --locked --allow-dirty
+
+      - name: Prove crate provenance
+        run: |
+          python3 .github/scripts/publish_snapshot.py retry-status \
+            --artifact crate \
+            --crate bullet-ws-interface \
+            --version "${{ steps.snapshot.outputs.version }}" \
+            --commit "${{ steps.snapshot.outputs.commit }}"
+
+      - name: Create exact tag and GitHub release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          python3 .github/scripts/publish_snapshot.py finalize-release \
+            --version "${{ steps.snapshot.outputs.version }}" \
+            --commit "${{ steps.snapshot.outputs.commit }}" \
+            --repository "$GITHUB_REPOSITORY"
